@@ -147,6 +147,104 @@ contract OnchainArtMetadataTest is Test {
         assertEq(vm.parseJsonString(json, ".image"), string(abi.encodePacked("data:image/gif;base64,", RefB64.encode(img))));
     }
 
+    // ------------------------------------------------------------------ admin chunk updates
+
+    event ChunksSet(OnchainArtMetadata.File indexed file, uint256 chunkCount, uint256 length);
+
+    function _concat(bytes memory a, bytes memory b) internal pure returns (bytes memory) {
+        return abi.encodePacked(a, b);
+    }
+
+    function testOnlyCreatorAdminsCanWriteOrSet() public {
+        (address[] memory ic,) = art.chunks();
+        vm.startPrank(alice); // a holder, not an admin
+        vm.expectRevert(bytes("Must be owner or admin of creator contract"));
+        art.writeChunk(hex"01");
+        vm.expectRevert(bytes("Must be owner or admin of creator contract"));
+        art.setChunks(OnchainArtMetadata.File.IMAGE, ic);
+        vm.stopPrank();
+        address helper = address(0xD);
+        vm.prank(owner);
+        creator.approveAdmin(helper);
+        vm.prank(helper);
+        art.writeChunk(hex"01"); // an added admin can
+        vm.prank(owner);
+        art.writeChunk(hex"02"); // the owner can
+    }
+
+    function testAppendChunkToAnimation() public {
+        bytes memory extra = _bytes(1000, 9);
+        string memory before = creator.tokenURI(2);
+        vm.startPrank(owner);
+        address p = art.writeChunk(extra);
+        assertEq(creator.tokenURI(2), before); // written but not listed: nothing changes
+        (, address[] memory ac) = art.chunks();
+        address[] memory next = new address[](ac.length + 1);
+        for (uint256 i; i < ac.length; ++i) next[i] = ac[i];
+        next[ac.length] = p;
+        vm.expectEmit(true, false, false, true);
+        emit ChunksSet(OnchainArtMetadata.File.ANIMATION, 3, html.length + 1000);
+        art.setChunks(OnchainArtMetadata.File.ANIMATION, next);
+        vm.stopPrank();
+        bytes memory longer = _concat(html, extra);
+        assertEq(art.animation(), longer);
+        assertEq(art.animationLength(), longer.length);
+        assertEq(art.image(), img);
+        assertEq(creator.tokenURI(2), _expected(img, longer));
+        assertEq(creator.tokenURI(3), _expected(img, longer));
+    }
+
+    function testReplaceOneChunkAndWholeImage() public {
+        vm.startPrank(owner);
+        bytes memory last = _bytes(1585, 7); // replace the 2nd animation chunk (26,585 - 24,575 = 2,010 B) with 1,585 B
+        (address[] memory ic, address[] memory ac) = art.chunks();
+        ac[1] = art.writeChunk(last);
+        art.setChunks(OnchainArtMetadata.File.ANIMATION, ac);
+        bytes memory newImg = _bytes(4321, 8);
+        address[] memory one = new address[](1);
+        one[0] = art.writeChunk(newImg);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, one);
+        vm.stopPrank();
+        bytes memory first = new bytes(24575);
+        for (uint256 i; i < 24575; ++i) first[i] = html[i];
+        bytes memory newHtml = _concat(first, last);
+        assertEq(art.animation(), newHtml);
+        assertEq(art.image(), newImg);
+        assertEq(art.imageLength(), 4321);
+        assertEq(creator.tokenURI(2), _expected(newImg, newHtml));
+        // the old image chunk can be listed again: switching back is one call
+        vm.prank(owner);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, ic);
+        assertEq(art.image(), img);
+    }
+
+    function testSetChunksRefusesForeignOrEmpty() public {
+        vm.startPrank(owner);
+        address[] memory none = new address[](0);
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, none);
+        address[] memory bad = new address[](1);
+        bad[0] = address(creator); // a contract this one didn't write
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, bad);
+        bad[0] = alice; // no code
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, bad);
+        // a chunk written by ANOTHER OnchainArtMetadata isn't accepted either
+        OnchainArtMetadata other = _deploy(_bytes(10, 3), _bytes(10, 4));
+        (address[] memory oc,) = other.chunks();
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.setChunks(OnchainArtMetadata.File.IMAGE, oc);
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.writeChunk("");
+        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
+        art.writeChunk(new bytes(24576));
+        address max = art.writeChunk(new bytes(24575));
+        assertEq(max.code.length, 24576);
+        vm.stopPrank();
+        assertEq(art.image(), img);
+    }
+
     function testWrongCreatorContractReverts() public {
         vm.expectRevert(OnchainArtMetadata.WrongCreatorContract.selector);
         art.tokenURI(address(0xdead), 2, INSTANCE, 1);

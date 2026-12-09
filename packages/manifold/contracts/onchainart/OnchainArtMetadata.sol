@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.17;
 
+/// The one call this contract makes on Manifold's AdminControl (inlined so the file compiles alone in Remix).
+interface ICreatorAdmin {
+    function isAdmin(address admin) external view returns (bool);
+}
+
 /**
  * @title OnchainArtMetadata
  * @notice Metadata contract for an ERC-721 Manifold Lazy Claim V8 page (Studio artwork type "Onchain",
@@ -8,24 +13,35 @@ pragma solidity 0.8.17;
  * instanceId, mintOrder)` here, and every token gets the same fully on-chain metadata from mint.
  *
  * - The constructor stores two files: a thumbnail (`image`) and a self-contained HTML piece
- *   (`animation_url`), as SSTORE2-style code chunks. Nothing can change them afterwards.
+ *   (`animation_url`), as SSTORE2-style code chunks.
+ * - An owner or admin of the creator contract can write more chunks (`writeChunk`) and set which
+ *   chunks make up a file, in order (`setChunks`): append, replace one chunk, or replace the whole
+ *   file. The swap is one transaction, so tokens never show a half-written file.
  * - tokenURI returns data:application/json;utf8 with name, description, attributes, image (base64)
  *   and animation_url (base64).
  * - tokenURI reverts for any creator contract other than CREATOR_CONTRACT, so a contract deployed
  *   for the wrong creator contract fails Studio's Check contract.
- * - No owner, no admin, no ETH, not upgradeable. The creator can still repoint the claim's
- *   metadata on the claim itself; that is outside this contract.
+ * - No ETH, not upgradeable. Only creator contract admins can change the files.
  */
 contract OnchainArtMetadata {
     error WrongCreatorContract();
     error StoreFailed();
+    error BadChunk();
+
+    enum File {
+        IMAGE,
+        ANIMATION
+    }
+
+    event ChunkWritten(address indexed pointer, uint256 size);
+    event ChunksSet(File indexed file, uint256 chunkCount, uint256 length);
 
     /// EIP-170 code size limit minus the leading STOP byte.
     uint256 private constant CHUNK = 24575;
 
     address public immutable CREATOR_CONTRACT;
-    uint256 public immutable IMAGE_LENGTH;
-    uint256 public immutable ANIMATION_LENGTH;
+    uint256 public imageLength;
+    uint256 public animationLength;
 
     string public NAME;
     string public DESCRIPTION;
@@ -33,6 +49,7 @@ contract OnchainArtMetadata {
 
     address[] private _imageChunks;
     address[] private _animationChunks;
+    mapping(address => bool) private _isChunk;
 
     /**
      * @param creatorContract the ERC-721 creator contract the claim mints on
@@ -55,13 +72,46 @@ contract OnchainArtMetadata {
         require(creatorContract != address(0) && image_.length != 0 && animation_.length != 0, "bad args");
         require(_uriSafe(name_) && _uriSafe(description_), "unsafe text");
         CREATOR_CONTRACT = creatorContract;
-        IMAGE_LENGTH = image_.length;
-        ANIMATION_LENGTH = animation_.length;
+        imageLength = image_.length;
+        animationLength = animation_.length;
         IMAGE_MIME_TYPE = imageMimeType;
         NAME = name_;
         DESCRIPTION = description_;
         _writeChunks(_imageChunks, image_);
         _writeChunks(_animationChunks, animation_);
+    }
+
+    modifier creatorAdminRequired() {
+        if (!ICreatorAdmin(CREATOR_CONTRACT).isAdmin(msg.sender)) revert("Must be owner or admin of creator contract");
+        _;
+    }
+
+    // ------------------------------------------------------------------ admin writes
+
+    /// Store `data` (1 to 24,575 bytes) as a new chunk. It isn't used until `setChunks` lists it.
+    function writeChunk(bytes calldata data) external creatorAdminRequired returns (address pointer) {
+        if (data.length == 0 || data.length > CHUNK) revert BadChunk();
+        pointer = _write(data, 0, data.length);
+        emit ChunkWritten(pointer, data.length);
+    }
+
+    /// Set the chunks that make up `file`, in order. Each must be a chunk this contract wrote
+    /// (from the constructor or `writeChunk`); current addresses come from `chunks()`.
+    function setChunks(File file, address[] calldata pointers) external creatorAdminRequired {
+        if (pointers.length == 0) revert BadChunk();
+        uint256 length;
+        for (uint256 i; i < pointers.length; ++i) {
+            if (!_isChunk[pointers[i]]) revert BadChunk();
+            length += pointers[i].code.length - 1;
+        }
+        if (file == File.IMAGE) {
+            _imageChunks = pointers;
+            imageLength = length;
+        } else {
+            _animationChunks = pointers;
+            animationLength = length;
+        }
+        emit ChunksSet(file, pointers.length, length);
     }
 
     function _writeChunks(address[] storage dst, bytes memory data) private {
@@ -85,6 +135,7 @@ contract OnchainArtMetadata {
             pointer := create(0, p, add(len, 11))
         }
         if (pointer == address(0)) revert StoreFailed();
+        _isChunk[pointer] = true;
     }
 
     // ------------------------------------------------------------------ reads
@@ -95,12 +146,12 @@ contract OnchainArtMetadata {
 
     /// The stored thumbnail bytes.
     function image() public view returns (bytes memory) {
-        return _read(_imageChunks, IMAGE_LENGTH);
+        return _read(_imageChunks, imageLength);
     }
 
     /// The stored HTML bytes.
     function animation() public view returns (bytes memory) {
-        return _read(_animationChunks, ANIMATION_LENGTH);
+        return _read(_animationChunks, animationLength);
     }
 
     function _read(address[] storage ptrs, uint256 length) private view returns (bytes memory out) {
