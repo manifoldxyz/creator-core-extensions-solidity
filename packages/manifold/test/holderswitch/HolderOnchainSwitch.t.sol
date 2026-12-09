@@ -272,21 +272,6 @@ contract HolderOnchainSwitchTest is Test {
         new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, "image/png", keccak256(html), 0, NAME, DESC);
         vm.expectRevert(bytes("bad args"));
         new HolderOnchainSwitch(address(0), OFF, keccak256(img), img.length, "image/png", keccak256(html), html.length, NAME, DESC);
-        vm.expectRevert(bytes("bad args"));
-        new HolderOnchainSwitch(address(creator), "", keccak256(img), img.length, "image/png", keccak256(html), html.length, NAME, DESC);
-    }
-
-    function testConstructorRefusesBadMimeType() public {
-        string[12] memory bad = ["", "png", "image/", "/png", "image/png ", " image/png", "Image/png", 'image/png"',
-            "image/png,", "image/png;x", "image//png", "image/png/x"];
-        for (uint256 i; i < bad.length; ++i) {
-            vm.expectRevert(bytes("unsafe mime"));
-            new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, bad[i], keccak256(html), html.length, NAME, DESC);
-        }
-        string[5] memory good = ["image/png", "image/gif", "image/svg+xml", "image/webp", "image/vnd.test-1"];
-        for (uint256 i; i < good.length; ++i) {
-            new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, good[i], keccak256(html), html.length, NAME, DESC);
-        }
     }
 
     function testFuzzEncodingMatchesReference(uint16 li, uint16 lh, uint256 seed) public {

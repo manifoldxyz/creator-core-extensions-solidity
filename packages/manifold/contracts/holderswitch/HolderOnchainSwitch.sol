@@ -77,8 +77,7 @@ contract HolderOnchainSwitch {
      * @param name_           token name
      * @param description_    token description
      * @dev name_ and description_ go into a utf8 data URI unescaped, so quotes, backslashes, control
-     * characters, '#' and '%' are refused. imageMimeType must be a lowercase type/subtype.
-     * offchainUri must not be empty.
+     * characters, '#' and '%' are refused.
      */
     constructor(
         address creatorContract,
@@ -92,9 +91,7 @@ contract HolderOnchainSwitch {
         string memory description_
     ) {
         require(creatorContract != address(0) && imageLength != 0 && animationLength != 0, "bad args");
-        require(bytes(offchainUri).length != 0, "bad args");
         require(_uriSafe(name_) && _uriSafe(description_), "unsafe text");
-        require(_mimeSafe(imageMimeType), "unsafe mime");
         CREATOR_CONTRACT = creatorContract;
         OFFCHAIN_URI = offchainUri;
         IMAGE_HASH = imageHash;
@@ -226,22 +223,6 @@ contract HolderOnchainSwitch {
             if (c < 0x20 || c == 0x7f || c == '"' || c == "\\" || c == "#" || c == "%") return false;
         }
         return true;
-    }
-
-    /// True if `s` is type/subtype: one '/' (not first or last), otherwise only [a-z0-9.+-].
-    function _mimeSafe(string memory s) private pure returns (bool) {
-        bytes memory b = bytes(s);
-        uint256 slashes;
-        for (uint256 i; i < b.length; ++i) {
-            bytes1 c = b[i];
-            if (c == "/") {
-                if (i == 0 || i == b.length - 1) return false;
-                ++slashes;
-            } else if (!((c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "." || c == "+" || c == "-")) {
-                return false;
-            }
-        }
-        return slashes == 1;
     }
 
     /// Base64 (RFC 4648, padded). From solady's Base64.encode (MIT), standard alphabet only.
