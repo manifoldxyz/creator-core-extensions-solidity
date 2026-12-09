@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.17;
 
+interface IOwnerOf {
+    function ownerOf(uint256 tokenId) external view returns (address);
+}
+
 /**
- * HolderOnchainSwitch
- *
- * Metadata contract for an ERC-721 Manifold Lazy Claim V8 page (Studio artwork type "Onchain",
+ * @title HolderOnchainSwitch
+ * @notice Metadata contract for an ERC-721 Manifold Lazy Claim V8 page (Studio artwork type "Onchain",
  * StorageProtocol.ADDRESS). The claim's tokenURI calls `tokenURI(creatorContract, tokenId,
  * instanceId, mintOrder)` here.
  *
@@ -13,23 +16,25 @@ pragma solidity 0.8.17;
  *   image (a small thumbnail) and animation_url (the self-contained HTML piece) are stored in this
  *   contract. One-way, per token, holder pays the gas. The switch stays with the token on transfer.
  * - Both files are pinned at deploy by keccak256 and length. The first switch must send exactly
- *   those bytes; they are stored once (SSTORE2-style code chunks). Later switches send empty bytes.
- *   `storeArt` lets anyone store the pinned bytes ahead of the first switch.
+ *   those bytes; they are stored once (SSTORE2-style code chunks). Later switches send empty bytes
+ *   (any bytes sent once the art is stored are ignored). `storeArt` lets anyone store the pinned
+ *   bytes ahead of the first switch.
+ * - tokenURI reverts for any creator contract other than CREATOR_CONTRACT, so a contract deployed
+ *   for the wrong creator contract fails Studio's Check contract.
  * - The on-chain JSON is data:application/json;utf8 with name, description, attributes, image
  *   (base64) and animation_url (base64).
  * - No owner, no admin, no ETH, not upgradeable. The creator can still repoint the claim's
  *   metadata on the claim itself; that is outside this contract.
  *
- * Size limits (measured 2026-12-09): storing costs about 220 gas per byte and happens in one
- * transaction, and Ethereum mainnet caps a transaction at 16,777,216 gas, so both files together can
- * be at most about 75 KB. Reading costs about 150 gas per byte, well inside the 50M eth_call cap of
- * public mainnet RPCs at that size.
+ * @dev Size limits (measured 2026-12-09 on a mainnet fork with 32,582 bytes of art). Storing costs
+ * about 224 gas per byte in one transaction, and mainnet caps a transaction at 16,777,216 gas
+ * (EIP-7825), so both files together can be at most about 74 KB. After Glamsterdam (EIP-8037), code
+ * costs 1,530 state gas per byte. State gas is outside the 16,777,216 cap, but the whole store must
+ * still fit in one block: about 51.5M gas for this art, or at most about 37 KB at a 60M block gas
+ * limit. A tokenURI read of a switched token costs about 2.6M gas, mostly base64. That is about
+ * 80 gas per byte at this size, rising toward 150 gas per byte at 100 KB as memory cost grows. All of
+ * this is well inside the 50M eth_call cap of public RPCs.
  */
-
-interface IOwnerOf {
-    function ownerOf(uint256 tokenId) external view returns (address);
-}
-
 contract HolderOnchainSwitch {
     error NotHolder();
     error AlreadyOnchain();
@@ -37,6 +42,7 @@ contract HolderOnchainSwitch {
     error ArtAlreadyStored();
     error WrongArt();
     error StoreFailed();
+    error WrongCreatorContract();
 
     event ArtStored(address indexed by, uint256 imageLength, uint256 animationLength);
     event SwitchedOnchain(uint256 indexed tokenId, address indexed holder);
@@ -57,7 +63,8 @@ contract HolderOnchainSwitch {
 
     address[] private _imageChunks;
     address[] private _animationChunks;
-    mapping(uint256 => bool) public isOnchain;
+    /// One bit per token id, 256 per slot: a later switch flips a bit in an already-written slot.
+    mapping(uint256 => uint256) private _onchainBits;
 
     /**
      * @param creatorContract the ERC-721 creator contract the claim mints on
@@ -69,8 +76,9 @@ contract HolderOnchainSwitch {
      * @param animationLength length of the HTML piece in bytes
      * @param name_           token name
      * @param description_    token description
-     * name_ and description_ go into a utf8 data URI unescaped, so quotes, backslashes, control
-     * characters, '#' and '%' are refused.
+     * @dev name_ and description_ go into a utf8 data URI unescaped, so quotes, backslashes, control
+     * characters, '#' and '%' are refused. imageMimeType must be a lowercase type/subtype.
+     * offchainUri must not be empty.
      */
     constructor(
         address creatorContract,
@@ -84,7 +92,9 @@ contract HolderOnchainSwitch {
         string memory description_
     ) {
         require(creatorContract != address(0) && imageLength != 0 && animationLength != 0, "bad args");
+        require(bytes(offchainUri).length != 0, "bad args");
         require(_uriSafe(name_) && _uriSafe(description_), "unsafe text");
+        require(_mimeSafe(imageMimeType), "unsafe mime");
         CREATOR_CONTRACT = creatorContract;
         OFFCHAIN_URI = offchainUri;
         IMAGE_HASH = imageHash;
@@ -100,30 +110,27 @@ contract HolderOnchainSwitch {
 
     /// Switch `tokenId` to on-chain metadata. The first switch passes the pinned thumbnail and HTML;
     /// later switches pass empty bytes (0x, 0x).
-    function goOnchain(uint256 tokenId, bytes calldata image, bytes calldata animation) external {
+    function goOnchain(uint256 tokenId, bytes calldata image_, bytes calldata animation_) external {
         if (IOwnerOf(CREATOR_CONTRACT).ownerOf(tokenId) != msg.sender) revert NotHolder();
-        if (isOnchain[tokenId]) revert AlreadyOnchain();
-        if (_animationChunks.length == 0) {
-            _store(image, animation);
-        } else if (image.length != 0 || animation.length != 0) {
-            revert ArtAlreadyStored();
-        }
-        isOnchain[tokenId] = true;
+        if (isOnchain(tokenId)) revert AlreadyOnchain();
+        // Once the art is stored, passed bytes are ignored: a switch raced by storeArt still succeeds.
+        if (_animationChunks.length == 0) _store(image_, animation_);
+        _onchainBits[tokenId >> 8] |= 1 << (tokenId & 0xff);
         emit SwitchedOnchain(tokenId, msg.sender);
     }
 
     /// Store the pinned files without switching a token. Anyone may call it, once.
-    function storeArt(bytes calldata image, bytes calldata animation) external {
+    function storeArt(bytes calldata image_, bytes calldata animation_) external {
         if (_animationChunks.length != 0) revert ArtAlreadyStored();
-        _store(image, animation);
+        _store(image_, animation_);
     }
 
-    function _store(bytes calldata image, bytes calldata animation) private {
-        if (image.length != IMAGE_LENGTH || keccak256(image) != IMAGE_HASH) revert WrongArt();
-        if (animation.length != ANIMATION_LENGTH || keccak256(animation) != ANIMATION_HASH) revert WrongArt();
-        _writeChunks(_imageChunks, image);
-        _writeChunks(_animationChunks, animation);
-        emit ArtStored(msg.sender, image.length, animation.length);
+    function _store(bytes calldata image_, bytes calldata animation_) private {
+        if (image_.length != IMAGE_LENGTH || keccak256(image_) != IMAGE_HASH) revert WrongArt();
+        if (animation_.length != ANIMATION_LENGTH || keccak256(animation_) != ANIMATION_HASH) revert WrongArt();
+        _writeChunks(_imageChunks, image_);
+        _writeChunks(_animationChunks, animation_);
+        emit ArtStored(msg.sender, image_.length, animation_.length);
     }
 
     function _writeChunks(address[] storage dst, bytes calldata data) private {
@@ -145,6 +152,11 @@ contract HolderOnchainSwitch {
     }
 
     // ------------------------------------------------------------------ reads
+
+    /// True once `tokenId` has been switched on-chain.
+    function isOnchain(uint256 tokenId) public view returns (bool) {
+        return _onchainBits[tokenId >> 8] & (1 << (tokenId & 0xff)) != 0;
+    }
 
     function artStored() public view returns (bool) {
         return _animationChunks.length != 0;
@@ -180,9 +192,10 @@ contract HolderOnchainSwitch {
 
     /// Called by the Lazy Claim V8 extension (IERC721LazyPayableClaimMetadata).
     function tokenURI(address creatorContract, uint256 tokenId, uint256, uint24) external view returns (string memory) {
-        if (creatorContract != CREATOR_CONTRACT || !isOnchain[tokenId]) {
-            return OFFCHAIN_URI;
-        }
+        // Reverting for any other creator contract makes Studio's Check contract fail when this was
+        // deployed for the wrong one, instead of passing on the off-chain URI.
+        if (creatorContract != CREATOR_CONTRACT) revert WrongCreatorContract();
+        if (!isOnchain(tokenId)) return OFFCHAIN_URI;
         return onchainURI();
     }
 
@@ -213,6 +226,22 @@ contract HolderOnchainSwitch {
             if (c < 0x20 || c == 0x7f || c == '"' || c == "\\" || c == "#" || c == "%") return false;
         }
         return true;
+    }
+
+    /// True if `s` is type/subtype: one '/' (not first or last), otherwise only [a-z0-9.+-].
+    function _mimeSafe(string memory s) private pure returns (bool) {
+        bytes memory b = bytes(s);
+        uint256 slashes;
+        for (uint256 i; i < b.length; ++i) {
+            bytes1 c = b[i];
+            if (c == "/") {
+                if (i == 0 || i == b.length - 1) return false;
+                ++slashes;
+            } else if (!((c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "." || c == "+" || c == "-")) {
+                return false;
+            }
+        }
+        return slashes == 1;
     }
 
     /// Base64 (RFC 4648, padded). From solady's Base64.encode (MIT), standard alphabet only.

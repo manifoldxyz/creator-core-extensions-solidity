@@ -135,16 +135,43 @@ contract HolderOnchainSwitchTest is Test {
     function testLaterSwitchSendsNoArt() public {
         vm.prank(alice);
         sw.goOnchain(2, img, html);
-        vm.startPrank(bob);
-        vm.expectRevert(HolderOnchainSwitch.ArtAlreadyStored.selector);
-        sw.goOnchain(3, img, html);
-        vm.expectRevert(HolderOnchainSwitch.ArtAlreadyStored.selector);
-        sw.goOnchain(3, "", html);
-        vm.expectRevert(HolderOnchainSwitch.ArtAlreadyStored.selector);
-        sw.goOnchain(3, img, "");
+        vm.prank(bob);
         sw.goOnchain(3, "", "");
-        vm.stopPrank();
         assertEq(creator.tokenURI(3), _expected(img, html));
+    }
+
+    /// Once stored, passed bytes are ignored: a first switch raced by storeArt still succeeds.
+    function testSwitchAfterStoreIgnoresPassedBytes() public {
+        vm.prank(carol);
+        sw.storeArt(img, html); // front-runs alice's first switch
+        vm.prank(alice);
+        sw.goOnchain(2, img, html);
+        bytes memory junk = hex"deadbeef";
+        vm.prank(bob);
+        sw.goOnchain(3, junk, junk);
+        assertEq(sw.image(), img);
+        assertEq(sw.animation(), html);
+        assertEq(creator.tokenURI(2), _expected(img, html));
+        assertEq(creator.tokenURI(3), _expected(img, html));
+        vm.expectRevert(HolderOnchainSwitch.ArtAlreadyStored.selector);
+        sw.storeArt(img, html);
+    }
+
+    /// Bits for neighbouring ids, and ids on both sides of a 256 boundary, are independent.
+    function testSwitchBitsAreIndependent() public {
+        vm.prank(alice);
+        sw.goOnchain(2, img, html);
+        assertTrue(sw.isOnchain(2));
+        assertFalse(sw.isOnchain(3));
+        assertFalse(sw.isOnchain(1));
+        assertFalse(sw.isOnchain(2 + 256));
+        vm.startPrank(owner);
+        for (uint256 i = 5; i <= 300; ++i) creator.mintBase(owner);
+        sw.goOnchain(255, "", "");
+        sw.goOnchain(256, "", "");
+        vm.stopPrank();
+        assertTrue(sw.isOnchain(255) && sw.isOnchain(256) && sw.isOnchain(2));
+        assertFalse(sw.isOnchain(257) || sw.isOnchain(254) || sw.isOnchain(3) || sw.isOnchain(4));
     }
 
     function testOnlyCurrentHolder() public {
@@ -220,11 +247,15 @@ contract HolderOnchainSwitchTest is Test {
         assertEq(creator.tokenURI(2), _expected(img, html));
     }
 
-    function testOtherCreatorContractGetsOffchain() public {
+    function testOtherCreatorContractReverts() public {
         vm.prank(alice);
         sw.goOnchain(2, img, html);
-        assertEq(sw.tokenURI(address(0xdead), 2, INSTANCE, 1), OFF);
+        vm.expectRevert(HolderOnchainSwitch.WrongCreatorContract.selector);
+        sw.tokenURI(address(0xdead), 2, INSTANCE, 1);
+        vm.expectRevert(HolderOnchainSwitch.WrongCreatorContract.selector);
+        sw.tokenURI(address(0xdead), 3, INSTANCE, 1); // unswitched too: Studio's check fails loudly
         assertEq(sw.tokenURI(address(creator), 2, INSTANCE, 1), _expected(img, html));
+        assertEq(sw.tokenURI(address(creator), 3, INSTANCE, 1), OFF);
     }
 
     function testConstructorRefusesUnsafeText() public {
@@ -241,6 +272,21 @@ contract HolderOnchainSwitchTest is Test {
         new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, "image/png", keccak256(html), 0, NAME, DESC);
         vm.expectRevert(bytes("bad args"));
         new HolderOnchainSwitch(address(0), OFF, keccak256(img), img.length, "image/png", keccak256(html), html.length, NAME, DESC);
+        vm.expectRevert(bytes("bad args"));
+        new HolderOnchainSwitch(address(creator), "", keccak256(img), img.length, "image/png", keccak256(html), html.length, NAME, DESC);
+    }
+
+    function testConstructorRefusesBadMimeType() public {
+        string[12] memory bad = ["", "png", "image/", "/png", "image/png ", " image/png", "Image/png", 'image/png"',
+            "image/png,", "image/png;x", "image//png", "image/png/x"];
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(bytes("unsafe mime"));
+            new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, bad[i], keccak256(html), html.length, NAME, DESC);
+        }
+        string[5] memory good = ["image/png", "image/gif", "image/svg+xml", "image/webp", "image/vnd.test-1"];
+        for (uint256 i; i < good.length; ++i) {
+            new HolderOnchainSwitch(address(creator), OFF, keccak256(img), img.length, good[i], keccak256(html), html.length, NAME, DESC);
+        }
     }
 
     function testFuzzEncodingMatchesReference(uint16 li, uint16 lh, uint256 seed) public {
@@ -263,6 +309,11 @@ contract HolderOnchainSwitchTest is Test {
         assertEq(s.image(), img);
         (, address[] memory ac) = s.chunks();
         assertEq(ac.length, (len + 24574) / 24575);
+        // forge's test EVM doesn't enforce EIP-170: assert every chunk fits mainnet's 24,576-byte limit
+        for (uint256 i; i < ac.length; ++i) {
+            assertLe(ac[i].code.length, 24576);
+            assertEq(uint8(ac[i].code[0]), 0);
+        }
         assertEq(s.tokenURI(address(creator), 2, 0, 0), _expected(img, h));
     }
 
