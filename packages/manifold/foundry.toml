@@ -7,6 +7,6 @@ remappings = []
 verbosity = 3
 optimizer = true
 optimizer_runs = 500
-fs_permissions = [{ access = "read-write", path = "./test/holderswitch" }]
+fs_permissions = [{ access = "read", path = "./test/onchainart" }]
 
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config
