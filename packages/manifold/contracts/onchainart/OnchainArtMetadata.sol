@@ -15,12 +15,6 @@ pragma solidity 0.8.17;
  *   for the wrong creator contract fails Studio's Check contract.
  * - No owner, no admin, no ETH, not upgradeable. The creator can still repoint the claim's
  *   metadata on the claim itself; that is outside this contract.
- *
- * @dev Size limits (measured 2026-12-09 on a mainnet fork with 32,582 bytes of art). The files are
- * constructor arguments, so they count toward the 49,152-byte initcode cap (EIP-3860), and the whole
- * deploy must fit mainnet's 16,777,216 gas per transaction (EIP-7825). After Glamsterdam (EIP-8037),
- * code costs 1,530 state gas per byte, outside that cap but inside one block: about 52M gas for this
- * art. A tokenURI read costs about 2.6M gas, well inside the 50M eth_call cap of public RPCs.
  */
 contract OnchainArtMetadata {
     error WrongCreatorContract();
