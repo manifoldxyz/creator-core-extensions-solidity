@@ -49,7 +49,6 @@ contract OnchainArtMetadata {
 
     address[] private _imageChunks;
     address[] private _animationChunks;
-    mapping(address => bool) private _isChunk;
 
     /**
      * @param creatorContract the ERC-721 creator contract the claim mints on
@@ -95,13 +94,11 @@ contract OnchainArtMetadata {
         emit ChunkWritten(pointer, data.length);
     }
 
-    /// Set the chunks that make up `file`, in order. Each must be a chunk this contract wrote
-    /// (from the constructor or `writeChunk`); current addresses come from `chunks()`.
+    /// Set the chunks that make up `file`, in order: each a STOP-prefixed data contract (from the
+    /// constructor, `writeChunk` or anywhere else). Current addresses come from `chunks()`.
     function setChunks(File file, address[] calldata pointers) external creatorAdminRequired {
-        if (pointers.length == 0) revert BadChunk();
         uint256 length;
         for (uint256 i; i < pointers.length; ++i) {
-            if (!_isChunk[pointers[i]]) revert BadChunk();
             length += pointers[i].code.length - 1;
         }
         if (file == File.IMAGE) {
@@ -135,7 +132,6 @@ contract OnchainArtMetadata {
             pointer := create(0, p, add(len, 11))
         }
         if (pointer == address(0)) revert StoreFailed();
-        _isChunk[pointer] = true;
     }
 
     // ------------------------------------------------------------------ reads

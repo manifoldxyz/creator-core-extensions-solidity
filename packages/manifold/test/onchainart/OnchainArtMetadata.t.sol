@@ -218,23 +218,18 @@ contract OnchainArtMetadataTest is Test {
         assertEq(art.image(), img);
     }
 
-    function testSetChunksRefusesForeignOrEmpty() public {
+    function testSetChunksAcceptsAnyChunksAndWriteChunkLimits() public {
         vm.startPrank(owner);
-        address[] memory none = new address[](0);
-        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
-        art.setChunks(OnchainArtMetadata.File.IMAGE, none);
-        address[] memory bad = new address[](1);
-        bad[0] = address(creator); // a contract this one didn't write
-        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
-        art.setChunks(OnchainArtMetadata.File.IMAGE, bad);
-        bad[0] = alice; // no code
-        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
-        art.setChunks(OnchainArtMetadata.File.IMAGE, bad);
-        // a chunk written by ANOTHER OnchainArtMetadata isn't accepted either
-        OnchainArtMetadata other = _deploy(_bytes(10, 3), _bytes(10, 4));
+        // chunks written by another deployment can be reused
+        bytes memory otherImg = _bytes(10, 3);
+        OnchainArtMetadata other = _deploy(otherImg, _bytes(10, 4));
         (address[] memory oc,) = other.chunks();
-        vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
         art.setChunks(OnchainArtMetadata.File.IMAGE, oc);
+        assertEq(art.image(), otherImg);
+        address[] memory bad = new address[](1);
+        bad[0] = alice; // no code: the length math reverts
+        vm.expectRevert();
+        art.setChunks(OnchainArtMetadata.File.IMAGE, bad);
         vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
         art.writeChunk("");
         vm.expectRevert(OnchainArtMetadata.BadChunk.selector);
@@ -242,7 +237,7 @@ contract OnchainArtMetadataTest is Test {
         address max = art.writeChunk(new bytes(24575));
         assertEq(max.code.length, 24576);
         vm.stopPrank();
-        assertEq(art.image(), img);
+        assertEq(art.image(), otherImg);
     }
 
     function testWrongCreatorContractReverts() public {
