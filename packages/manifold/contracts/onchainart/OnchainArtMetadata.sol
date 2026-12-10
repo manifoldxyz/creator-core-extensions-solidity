@@ -8,9 +8,10 @@ interface ICreatorAdmin {
 
 /**
  * @title OnchainArtMetadata
- * @notice Metadata contract for an ERC-721 Manifold Lazy Claim V8 page (Studio artwork type "Onchain",
- * StorageProtocol.ADDRESS). The claim's tokenURI calls `tokenURI(creatorContract, tokenId,
- * instanceId, mintOrder)` here, and every token gets the same fully on-chain metadata from mint.
+ * @notice Metadata contract for an ERC-721 or ERC-1155 Manifold Lazy Claim V8 page (Studio artwork
+ * type "Onchain", StorageProtocol.ADDRESS). The claim's tokenURI calls `tokenURI(creatorContract,
+ * tokenId, instanceId, mintOrder)` (ERC-721) or `tokenURI(creatorContract, tokenId, instanceId)`
+ * (ERC-1155) here, and every token gets the same fully on-chain metadata from mint.
  *
  * - The constructor stores two files: a thumbnail (`image`) and a self-contained HTML piece
  *   (`animation_url`), as SSTORE2-style code chunks.
@@ -51,7 +52,7 @@ contract OnchainArtMetadata {
     address[] private _animationChunks;
 
     /**
-     * @param creatorContract the ERC-721 creator contract the claim mints on
+     * @param creatorContract the creator contract the claim mints on
      * @param image_          thumbnail bytes
      * @param imageMimeType   e.g. image/png
      * @param animation_      self-contained HTML piece bytes
@@ -163,8 +164,14 @@ contract OnchainArtMetadata {
         }
     }
 
-    /// Called by the Lazy Claim V8 extension (IERC721LazyPayableClaimMetadata).
+    /// Called by the ERC-721 Lazy Claim V8 extension (IERC721LazyPayableClaimMetadata).
     function tokenURI(address creatorContract, uint256, uint256, uint24) external view returns (string memory) {
+        if (creatorContract != CREATOR_CONTRACT) revert WrongCreatorContract();
+        return onchainURI();
+    }
+
+    /// Called by the ERC-1155 Lazy Claim V8 extension (IERC1155LazyPayableClaimMetadata).
+    function tokenURI(address creatorContract, uint256, uint256) external view returns (string memory) {
         if (creatorContract != CREATOR_CONTRACT) revert WrongCreatorContract();
         return onchainURI();
     }
